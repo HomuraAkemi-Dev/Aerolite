@@ -2362,6 +2362,21 @@ public final class RenderUtils extends MinecraftInstance {
         TOP_LEFT, TOP_RIGHT, BOTTOM_LEFT, BOTTOM_RIGHT
     }
 
+    private static final Corner[] ROUNDED_CORNER_ORDER = {
+            Corner.BOTTOM_RIGHT, Corner.TOP_RIGHT, Corner.TOP_LEFT, Corner.BOTTOM_LEFT
+    };
+    private static final double[] ROUNDED_SIN = new double[37];
+    private static final double[] ROUNDED_COS = new double[37];
+
+    static {
+        // Keep the original 10-degree samples, including the distinct 360-degree endpoint.
+        for (int i = 0; i < ROUNDED_SIN.length; i++) {
+            final double angle = Math.toRadians(i * 10.0);
+            ROUNDED_SIN[i] = Math.sin(angle);
+            ROUNDED_COS[i] = Math.cos(angle);
+        }
+    }
+
     public enum RoundedCorners {
         NONE(),
         TOP_LEFT_ONLY(Corner.TOP_LEFT),
@@ -2381,10 +2396,6 @@ public final class RenderUtils extends MinecraftInstance {
                     ? EnumSet.noneOf(Corner.class)
                     : EnumSet.copyOf(Arrays.asList(corners));
         }
-    }
-
-    private static float[] orderPoints(final float x1, final float y1, final float x2, final float y2) {
-        return new float[]{Math.min(x1, x2), Math.min(y1, y2), Math.max(x1, x2), Math.max(y1, y2)};
     }
 
     public static void drawRoundedRect(final float x1, final float y1, final float x2, final float y2,
@@ -2436,8 +2447,8 @@ public final class RenderUtils extends MinecraftInstance {
     private static void drawRoundedRectangle(final float x1, final float y1, final float x2, final float y2,
                                              final float red, final float green, final float blue, final float alpha,
                                              final float radius, final RoundedCorners cornersToRound) {
-        final float[] ordered = orderPoints(x1, y1, x2, y2);
-        final float newX1 = ordered[0], newY1 = ordered[1], newX2 = ordered[2], newY2 = ordered[3];
+        final float newX1 = Math.min(x1, x2), newY1 = Math.min(y1, y2);
+        final float newX2 = Math.max(x1, x2), newY2 = Math.max(y1, y2);
 
         glPushMatrix();
         glEnable(GL_BLEND);
@@ -2448,30 +2459,22 @@ public final class RenderUtils extends MinecraftInstance {
 
         final double radiusD = Math.min(radius, Math.min(newX2 - newX1, newY2 - newY1) / 2.0);
 
-        // centreX, centreY, startAngle, unroundedCornerX, unroundedCornerY
-        final double[][] directions = {
-                {newX2 - radiusD, newY2 - radiusD, 0.0, newX2, newY2},
-                {newX2 - radiusD, newY1 + radiusD, 90.0, newX2, newY1},
-                {newX1 + radiusD, newY1 + radiusD, 180.0, newX1, newY1},
-                {newX1 + radiusD, newY2 - radiusD, 270.0, newX1, newY2}
-        };
-        final Corner[] order = {Corner.BOTTOM_RIGHT, Corner.TOP_RIGHT, Corner.TOP_LEFT, Corner.BOTTOM_LEFT};
-
         final Tessellator tessellator = Tessellator.getInstance();
         final net.minecraft.client.renderer.WorldRenderer buffer = tessellator.getWorldRenderer();
         buffer.begin(GL_TRIANGLE_FAN, DefaultVertexFormats.POSITION);
 
-        for (int corner = 0; corner < order.length; corner++) {
-            final double[] direction = directions[corner];
-
-            if (cornersToRound.corners.contains(order[corner])) {
-                for (int step = 0; step <= 90; step += 10) {
-                    final double angle = Math.toRadians(direction[2] + step);
-                    buffer.pos(direction[0] + radiusD * Math.sin(angle),
-                            direction[1] + radiusD * Math.cos(angle), 0.0).endVertex();
+        for (int corner = 0; corner < ROUNDED_CORNER_ORDER.length; corner++) {
+            if (cornersToRound.corners.contains(ROUNDED_CORNER_ORDER[corner])) {
+                final double centerX = corner < 2 ? newX2 - radiusD : newX1 + radiusD;
+                final double centerY = corner == 0 || corner == 3 ? newY2 - radiusD : newY1 + radiusD;
+                for (int step = 0; step <= 9; step++) {
+                    final int sample = corner * 9 + step;
+                    buffer.pos(centerX + radiusD * ROUNDED_SIN[sample],
+                            centerY + radiusD * ROUNDED_COS[sample], 0.0).endVertex();
                 }
             } else {
-                buffer.pos(direction[3], direction[4], 0.0).endVertex();
+                buffer.pos(corner < 2 ? newX2 : newX1,
+                        corner == 0 || corner == 3 ? newY2 : newY1, 0.0).endVertex();
             }
         }
 
@@ -2514,8 +2517,8 @@ public final class RenderUtils extends MinecraftInstance {
     private static void renderRoundedBorder(final float x1, final float y1, final float x2, final float y2,
                                             final int color, final float width, final float radius,
                                             final boolean bottom) {
-        final float[] ordered = orderPoints(x1, y1, x2, y2);
-        final float newX1 = ordered[0], newY1 = ordered[1], newX2 = ordered[2], newY2 = ordered[3];
+        final float newX1 = Math.min(x1, x2), newY1 = Math.min(y1, y2);
+        final float newX2 = Math.max(x1, x2), newY2 = Math.max(y1, y2);
 
         glPushMatrix();
         glEnable(GL_BLEND);
@@ -2526,22 +2529,17 @@ public final class RenderUtils extends MinecraftInstance {
         glColor4f((color >> 16 & 0xFF) / 255F, (color >> 8 & 0xFF) / 255F, (color & 0xFF) / 255F, (color >>> 24) / 255F);
 
         final double radiusD = Math.min(radius, Math.min(newX2 - newX1, newY2 - newY1) / 2.0);
-        final double[][] corners = {
-                {newX2 - radiusD, newY2 - radiusD, 0.0},
-                {newX2 - radiusD, newY1 + radiusD, 90.0},
-                {newX1 + radiusD, newY1 + radiusD, 180.0},
-                {newX1 + radiusD, newY2 - radiusD, 270.0}
-        };
-
         final Tessellator tessellator = Tessellator.getInstance();
         final net.minecraft.client.renderer.WorldRenderer buffer = tessellator.getWorldRenderer();
         buffer.begin(bottom ? GL_LINE_LOOP : GL_LINE_STRIP, DefaultVertexFormats.POSITION);
 
-        for (final double[] corner : corners) {
-            for (int step = 0; step <= 90; step += 10) {
-                final double angle = Math.toRadians(corner[2] + step);
-                buffer.pos(corner[0] + radiusD * Math.sin(angle),
-                        corner[1] + radiusD * Math.cos(angle), 0.0).endVertex();
+        for (int corner = 0; corner < ROUNDED_CORNER_ORDER.length; corner++) {
+            final double centerX = corner < 2 ? newX2 - radiusD : newX1 + radiusD;
+            final double centerY = corner == 0 || corner == 3 ? newY2 - radiusD : newY1 + radiusD;
+            for (int step = 0; step <= 9; step++) {
+                final int sample = corner * 9 + step;
+                buffer.pos(centerX + radiusD * ROUNDED_SIN[sample],
+                        centerY + radiusD * ROUNDED_COS[sample], 0.0).endVertex();
             }
         }
 

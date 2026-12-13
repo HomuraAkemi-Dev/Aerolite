@@ -8,12 +8,15 @@ import net.minecraft.util.ResourceLocation;
 import java.io.ByteArrayInputStream;
 import java.io.IOException;
 import java.io.InputStream;
+import java.util.HashMap;
+import java.util.Map;
 
 import static org.lwjgl.opengl.GL11.*;
 import static org.lwjgl.opengl.GL20.*;
 
 public class ShaderUtil extends MinecraftInstance {
     private final int programID;
+    private final Map<String, Integer> uniformLocations = new HashMap<>();
 
     public ShaderUtil(String fragmentShaderLoc, String vertexShaderLoc) {
         int program = glCreateProgram();
@@ -109,12 +112,13 @@ public class ShaderUtil extends MinecraftInstance {
     }
 
     public int getUniform(String name) {
-        return glGetUniformLocation(programID, name);
+        // This instance links its program once; locations (including -1) stay valid.
+        return uniformLocations.computeIfAbsent(name, key -> glGetUniformLocation(programID, key));
     }
 
 
     public void setUniformf(String name, float... args) {
-        int loc = glGetUniformLocation(programID, name);
+        int loc = getUniform(name);
         switch (args.length) {
             case 1:
                 glUniform1f(loc, args[0]);
@@ -132,7 +136,7 @@ public class ShaderUtil extends MinecraftInstance {
     }
 
     public void setUniformi(String name, int... args) {
-        int loc = glGetUniformLocation(programID, name);
+        int loc = getUniform(name);
         if (args.length > 1) glUniform2i(loc, args[0], args[1]);
         else glUniform1i(loc, args[0]);
     }

@@ -96,8 +96,12 @@ class AWTFontRenderer(
 
         private fun metricsOf(targetFont: Font): FontMetrics =
             BufferedImage(1, 1, BufferedImage.TYPE_INT_ARGB).createGraphics().let {
-                it.font = targetFont
-                it.fontMetrics
+                try {
+                    it.font = targetFont
+                    it.fontMetrics
+                } finally {
+                    it.dispose()
+                }
             }
 
         private var gcTicks = 0
@@ -148,7 +152,13 @@ class AWTFontRenderer(
      * - If the size exceeds [MAX_CACHED_STRINGS], we remove the eldest entry.
      * - If an entry hasn't been used for 30s, we remove it.
      */
-    private val cachedStringFonts = LruCache<String, CachedFont>(MAX_CACHED_STRINGS)
+    private val cachedStringFonts = object : LinkedHashMap<String, CachedFont>(MAX_CACHED_STRINGS + 1, 1f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, CachedFont>): Boolean {
+            if (size <= MAX_CACHED_STRINGS) return false
+            glDeleteLists(eldest.value.displayList, 1)
+            return true
+        }
+    }
 
     /**
      * We don't do GC for the cached widths because they are constant for each string
@@ -389,9 +399,9 @@ class AWTFontRenderer(
         glEnd()
 
         if (assumeNonVolatile && listID >= 0) {
-            // Insert into our LRU + time-based map
-            cachedStringFonts[text] = CachedFont(listID, System.currentTimeMillis())
             glEndList()
+            // Eviction deletes GL resources, so it must happen after list compilation.
+            cachedStringFonts[text] = CachedFont(listID, System.currentTimeMillis())
         }
 
         glPopMatrix()
@@ -468,6 +478,11 @@ class AWTFontRenderer(
      * Disposes of this font, removing it from the list and freeing texture memory.
      */
     fun dispose() {
+        cachedStringFonts.values.forEach { glDeleteLists(it.displayList, 1) }
+        cachedStringFonts.clear()
+        cachedStringWidths.clear()
+        seenStrings.clear()
+
         if (textureID != -1) {
             glDeleteTextures(textureID)
             textureID = -1
@@ -562,6 +577,7 @@ class AWTFontRenderer(
             val loc = charLocations[charCode] ?: continue
             g.drawImage(subImg, loc.x, loc.y, null)
         }
+        g.dispose()
 
         // Upload to GPU
         textureID = TextureUtil.uploadTextureImageAllocate(TextureUtil.glGenTextures(), bigImage, true, true)
