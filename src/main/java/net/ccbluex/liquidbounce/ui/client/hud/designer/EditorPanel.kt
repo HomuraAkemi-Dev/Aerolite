@@ -135,10 +135,9 @@ class EditorPanel(private val hudDesigner: GuiHudDesigner, var x: Int, var y: In
                     if (newElement.createElement()) {
                         LiquidBounce.hud.addElement(newElement)
                     }
-                } catch (e: InstantiationException) {
-                    e.printStackTrace()
-                } catch (e: IllegalAccessException) {
-                    e.printStackTrace()
+                } catch (t: Throwable) {
+                    // A broken element class must not take the whole designer down with it.
+                    t.printStackTrace()
                 }
                 create = false
             }

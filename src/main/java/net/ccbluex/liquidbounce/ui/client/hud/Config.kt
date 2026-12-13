@@ -60,7 +60,7 @@ class Config {
                     val type = jsonObject["Type"].asString
 
                     for (elementClass in elements) {
-                        val classType = elementClass.getAnnotation(ElementInfo::class.java).name
+                        val classType = elementClass.getAnnotation(ElementInfo::class.java)?.name ?: continue
 
                         if (classType == type) {
                             val element = elementClass.newInstance()
@@ -88,7 +88,7 @@ class Config {
                             break
                         }
                     }
-                } catch (e: Exception) {
+                } catch (e: Throwable) {
                     ClientUtils.logError("Error while loading custom hud element from config.", e)
                 }
             }

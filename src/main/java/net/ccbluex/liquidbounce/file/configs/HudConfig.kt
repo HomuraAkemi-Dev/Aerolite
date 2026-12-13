@@ -10,6 +10,8 @@ import com.google.gson.JsonObject
 import net.ccbluex.liquidbounce.LiquidBounce
 import net.ccbluex.liquidbounce.file.FileConfig
 import net.ccbluex.liquidbounce.ui.client.hud.HUD
+import net.ccbluex.liquidbounce.ui.client.hud.element.Element
+import net.ccbluex.liquidbounce.ui.client.hud.element.ElementInfo
 import net.ccbluex.liquidbounce.ui.client.hud.element.Side
 import net.ccbluex.liquidbounce.utils.client.ClientUtils
 import net.ccbluex.liquidbounce.utils.io.json
@@ -35,56 +37,80 @@ class HudConfig(file: File) : FileConfig(file) {
     override fun loadConfig() {
         val jsonArray = file.readJson() as? JsonArray ?: return
 
+        // Parse into a scratch list first. The live HUD is only replaced once every entry has been
+        // processed, so one broken element can no longer leave the player with an empty HUD (and
+        // an empty hud.json on the next save).
+        val loaded = ArrayList<Element>()
+
+        for (jsonObject in jsonArray) {
+            if (jsonObject !is JsonObject)
+                continue
+
+            if (!jsonObject.has("Type"))
+                continue
+
+            val type = jsonObject["Type"].asString
+
+            try {
+                // Match on the annotation instead of instantiating every registered element.
+                // `newInstance()` runs arbitrary constructors, and another client in the mods
+                // folder can contribute a class with the same element name whose constructor does
+                // not match our Element. Try every candidate and keep the first that works.
+                val candidates = HUD.elements.filter {
+                    it.getAnnotation(ElementInfo::class.java)?.name == type
+                }
+
+                if (candidates.isEmpty()) {
+                    ClientUtils.LOGGER.warn("Unrecognized HUD element: '$type'")
+                    continue
+                }
+
+                var element: Element? = null
+
+                for (candidate in candidates) {
+                    try {
+                        element = candidate.newInstance()
+                        break
+                    } catch (t: Throwable) {
+                        ClientUtils.LOGGER.warn(
+                            "Skipping HUD element class '${candidate.name}' for '$type': ${t.javaClass.simpleName}"
+                        )
+                    }
+                }
+
+                if (element == null) {
+                    ClientUtils.LOGGER.error("No usable HUD element class for '$type'.")
+                    continue
+                }
+
+                val newElement = element
+
+                newElement.x = jsonObject["X"].asDouble
+                newElement.y = jsonObject["Y"].asDouble
+                newElement.scale = jsonObject["Scale"].asFloat
+                newElement.side = Side(
+                    Side.Horizontal.getByName(jsonObject["HorizontalFacing"].asString) ?: Side.Horizontal.RIGHT,
+                    Side.Vertical.getByName(jsonObject["VerticalFacing"].asString) ?: Side.Vertical.UP
+                )
+
+                for (value in newElement.values) {
+                    if (jsonObject.has(value.name))
+                        value.fromJson(jsonObject[value.name])
+                }
+
+                // Support for old HUD files
+                if (jsonObject.has("font"))
+                    newElement.values.find { it is FontValue }?.fromJson(jsonObject["font"])
+
+                loaded.add(newElement)
+            } catch (t: Throwable) {
+                ClientUtils.LOGGER.error("Error while loading custom HUD element '$type' from config.", t)
+            }
+        }
+
         val hud = LiquidBounce.hud
         hud.clearElements()
-
-        try {
-            for (jsonObject in jsonArray) {
-                if (jsonObject !is JsonObject)
-                    continue
-
-                if (!jsonObject.has("Type"))
-                    continue
-
-                val type = jsonObject["Type"].asString
-
-                try {
-                    val elementClass = HUD.elements.find { it.newInstance().name == type }
-
-                    if (elementClass == null) {
-                        ClientUtils.LOGGER.warn("Unrecognized HUD element: '$type'")
-                        continue
-                    }
-
-                    val element = elementClass.newInstance()
-
-                    element.x = jsonObject["X"].asDouble
-                    element.y = jsonObject["Y"].asDouble
-                    element.scale = jsonObject["Scale"].asFloat
-                    element.side = Side(
-                        Side.Horizontal.getByName(jsonObject["HorizontalFacing"].asString) ?: Side.Horizontal.RIGHT,
-                        Side.Vertical.getByName(jsonObject["VerticalFacing"].asString) ?: Side.Vertical.UP
-                    )
-
-                    for (value in element.values) {
-                        if (jsonObject.has(value.name))
-                            value.fromJson(jsonObject[value.name])
-                    }
-
-                    // Support for old HUD files
-                    if (jsonObject.has("font"))
-                        element.values.find { it is FontValue }?.fromJson(jsonObject["font"])
-
-                    hud.addElement(element)
-                } catch (e: Exception) {
-                    ClientUtils.LOGGER.error("Error while loading custom HUD element '$type' from config.", e)
-                }
-            }
-
-        } catch (e: Exception) {
-            ClientUtils.LOGGER.error("Error while loading custom hud config.", e)
-            LiquidBounce.hud = HUD.createDefault()
-        }
+        loaded.forEach(hud::addElement)
     }
 
     /**
