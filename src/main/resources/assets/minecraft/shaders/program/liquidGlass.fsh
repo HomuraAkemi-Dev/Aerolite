@@ -123,17 +123,21 @@ void main() {
     float edge = smoothstep(8.0, 0.0, inside);
     float zRadius = max(Thickness, 1.0);
 
-    // Bevel height field -> surface normal.
-    float e = 2.0;
-    float dR = -rrSdf(localPx + vec2(e, 0.0), halfSize, radius);
-    float dL = -rrSdf(localPx - vec2(e, 0.0), halfSize, radius);
-    float dU = -rrSdf(localPx + vec2(0.0, e), halfSize, radius);
-    float dD = -rrSdf(localPx - vec2(0.0, e), halfSize, radius);
+    // The nearest edge switches on the diagonal inside a tight corner. Keep the
+    // actual SDF for coverage and slope, but turn the normal around the inner
+    // edge of the bevel, where the slope has already faded to zero.
+    const float e = 2.0;
+    // Reserve e for slope samples and e for the direction fade, so straight
+    // edges reach zero slope before the direction starts fading.
+    float reach = max(radius, zRadius + 2.0 * e);
+    vec2 inner = max(halfSize - vec2(reach), vec2(0.0));
+    vec2 outward = localPx - clamp(localPx, -inner, inner);
+    // Also fade through the centre of panels too thin to fit two full bevels.
+    vec2 direction = outward / max(length(outward), e);
+
     float hC = bevelHeight(inside, zRadius);
-    vec2 hGrad = vec2(
-        bevelHeight(dR, zRadius) - bevelHeight(dL, zRadius),
-        bevelHeight(dU, zRadius) - bevelHeight(dD, zRadius)
-    ) / (2.0 * e);
+    float slope = (bevelHeight(inside + e, zRadius) - bevelHeight(inside - e, zRadius)) / (2.0 * e);
+    vec2 hGrad = -direction * slope;
     vec3 normal = normalize(vec3(-hGrad, 1.0));
     float depth = smoothstep(0.0, zRadius, inside);
 
