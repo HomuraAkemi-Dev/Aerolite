@@ -6,6 +6,7 @@
 package net.ccbluex.liquidbounce.utils.render.shader;
 
 import net.ccbluex.liquidbounce.injection.access.StaticStorage;
+import net.ccbluex.liquidbounce.utils.render.RenderUtils;
 import net.minecraft.client.gui.ScaledResolution;
 import net.minecraft.client.renderer.GlStateManager;
 import net.minecraft.client.renderer.RenderHelper;
@@ -40,6 +41,8 @@ public abstract class FramebufferShader extends Shader {
         GlStateManager.pushMatrix();
         GlStateManager.pushAttrib();
 
+        // Creating a fresh framebuffer used to enable depth testing implicitly.
+        GlStateManager.enableDepth();
         framebuffer = setupFrameBuffer(framebuffer);
         framebuffer.framebufferClear();
         framebuffer.bindFramebuffer(true);
@@ -88,18 +91,8 @@ public abstract class FramebufferShader extends Shader {
         GlStateManager.popAttrib();
     }
 
-    /**
-     * @param frameBuffer
-     * @return frameBuffer
-     * @author TheSlowly
-     */
     public Framebuffer setupFrameBuffer(Framebuffer frameBuffer) {
-        if(frameBuffer != null)
-            frameBuffer.deleteFramebuffer();
-
-        frameBuffer = new Framebuffer(mc.displayWidth, mc.displayHeight, true);
-
-        return frameBuffer;
+        return RenderUtils.createFrameBuffer(frameBuffer);
     }
 
     /**
@@ -107,7 +100,7 @@ public abstract class FramebufferShader extends Shader {
      */
     public void drawFramebuffer(final Framebuffer framebuffer) {
         final ScaledResolution scaledResolution = StaticStorage.scaledResolution;
-        glBindTexture(GL_TEXTURE_2D, framebuffer.framebufferTexture);
+        framebuffer.bindFramebufferTexture();
         glBegin(GL_QUADS);
         glTexCoord2d(0, 1);
         glVertex2d(0, 0);
@@ -118,6 +111,7 @@ public abstract class FramebufferShader extends Shader {
         glTexCoord2d(1, 1);
         glVertex2d(scaledResolution.getScaledWidth(), 0);
         glEnd();
+        framebuffer.unbindFramebufferTexture();
         glUseProgram(0);
     }
 }

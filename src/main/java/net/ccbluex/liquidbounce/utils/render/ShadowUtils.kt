@@ -1,5 +1,6 @@
 package net.ccbluex.liquidbounce.utils.render
 
+import net.ccbluex.liquidbounce.injection.access.StaticStorage
 import net.ccbluex.liquidbounce.utils.MinecraftInstance
 import net.minecraft.client.gui.ScaledResolution
 import net.minecraft.client.renderer.GlStateManager
@@ -17,67 +18,69 @@ import java.io.IOException
 object ShadowUtils : MinecraftInstance() {
 
     private var initFramebuffer: Framebuffer? = null
-    private var frameBuffer: Framebuffer? = null
     var resultBuffer: Framebuffer? = null
 
     private var shaderGroup: ShaderGroup? = null
-    private var lastWidth = 0
-    private var lastHeight = 0
-    private var lastStrength = 0F
+    private var lastStrength = Float.NaN
 
     private val blurDirectory = ResourceLocation("aerolite/shadow.json")
 
     @Throws(IOException::class)
     fun initShaderIfRequired(sc: ScaledResolution, strength: Float) {
-        val width = sc.scaledWidth
-        val height = sc.scaledHeight
-        val factor = sc.scaleFactor
-        if (lastWidth != width || lastHeight != height
-            || initFramebuffer == null || frameBuffer == null || shaderGroup == null) {
-            initFramebuffer = Framebuffer(width * factor, height * factor, true)
-            initFramebuffer!!.setFramebufferColor(0F, 0F, 0F, 0F)
-            initFramebuffer!!.setFramebufferFilter(GL_LINEAR)
-            shaderGroup = ShaderGroup(mc.textureManager, mc.getResourceManager(), initFramebuffer, blurDirectory)
-            shaderGroup!!.createBindFramebuffers(width * factor, height * factor)
-            frameBuffer = shaderGroup!!.mainFramebuffer
-            resultBuffer = shaderGroup!!.getFramebufferRaw("braindead")
-
-            lastWidth = width
-            lastHeight = height
-            lastStrength = strength
-            for (i in 0..1)
-                shaderGroup!!.listShaders[i].shaderManager.getShaderUniform("Radius").set(strength)
+        val width = sc.scaledWidth * sc.scaleFactor
+        val height = sc.scaledHeight * sc.scaleFactor
+        val input = initFramebuffer ?: Framebuffer(width, height, true).also {
+            it.setFramebufferColor(0F, 0F, 0F, 0F)
+            initFramebuffer = it
+        }
+        // The group retains its input and resizes only its own intermediate targets.
+        if (input.framebufferWidth != width || input.framebufferHeight != height) {
+            resultBuffer = null
+            input.createBindFramebuffer(width, height)
+        }
+        val group = shaderGroup ?: ShaderGroup(mc.textureManager, mc.resourceManager, input, blurDirectory).also {
+            shaderGroup = it
+        }
+        if (resultBuffer == null) {
+            input.setFramebufferFilter(GL_LINEAR)
+            group.createBindFramebuffers(width, height)
+            val output = checkNotNull(group.getFramebufferRaw("braindead")) { "Missing shadow output target" }
+            output.bindFramebufferTexture()
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE)
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE)
+            output.unbindFramebufferTexture()
+            resultBuffer = output
         }
         if (lastStrength != strength) {
+            for (shader in group.listShaders)
+                shader.shaderManager.getShaderUniform("Radius").set(strength)
             lastStrength = strength
-            for (i in 0..1)
-                shaderGroup!!.listShaders[i].shaderManager.getShaderUniform("Radius").set(strength)
         }
     }
 
     fun shadow(strength: Float, drawMethod: (() -> Unit), cutMethod: (() -> Unit)) {
-        if (!OpenGlHelper.isFramebufferEnabled()) return
+        if (strength <= 0F || !OpenGlHelper.isFramebufferEnabled()) return
 
-        val sc = ScaledResolution(mc)
+        val sc = StaticStorage.scaledResolution ?: ScaledResolution(mc)
         val width = sc.scaledWidth
         val height = sc.scaledHeight
         initShaderIfRequired(sc, strength)
 
-        initFramebuffer ?: return
-        resultBuffer ?: return
-        frameBuffer ?: return
+        val group = checkNotNull(shaderGroup)
+        val output = checkNotNull(resultBuffer)
+        val input = group.mainFramebuffer
+        // Shader.loadShader clears each pass's output before drawing it.
+        input.framebufferClear()
+        input.bindFramebuffer(true)
+        try {
+            drawMethod()
+            group.loadShaderGroup(mc.timer.renderPartialTicks)
+        } finally {
+            mc.framebuffer.bindFramebuffer(true)
+        }
 
-        mc.framebuffer.unbindFramebuffer()
-        initFramebuffer!!.framebufferClear()
-        resultBuffer!!.framebufferClear()
-        initFramebuffer!!.bindFramebuffer(true)
-        drawMethod()
-        frameBuffer!!.bindFramebuffer(true)
-        shaderGroup!!.loadShaderGroup(mc.timer.renderPartialTicks)
-        mc.framebuffer.bindFramebuffer(true)
-
-        val fr_width = resultBuffer!!.framebufferWidth.toDouble() / resultBuffer!!.framebufferTextureWidth.toDouble()
-        val fr_height = resultBuffer!!.framebufferHeight.toDouble() / resultBuffer!!.framebufferTextureHeight.toDouble()
+        val fr_width = output.framebufferWidth.toDouble() / output.framebufferTextureWidth.toDouble()
+        val fr_height = output.framebufferHeight.toDouble() / output.framebufferTextureHeight.toDouble()
 
         val tessellator = Tessellator.getInstance()
         val worldrenderer = tessellator.getWorldRenderer()
@@ -98,9 +101,7 @@ object ShadowUtils : MinecraftInstance() {
         GlStateManager.blendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA)
         GlStateManager.color(1F, 1F, 1F, 1F)
 
-        resultBuffer!!.bindFramebufferTexture()
-        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE)
-        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE)
+        output.bindFramebufferTexture()
 
         worldrenderer.begin(7, DefaultVertexFormats.POSITION_TEX_COLOR)
         worldrenderer.pos(0.0, height.toDouble(), 0.0).tex(0.0, 0.0).color(255, 255, 255, 255).endVertex()
@@ -109,7 +110,7 @@ object ShadowUtils : MinecraftInstance() {
         worldrenderer.pos(0.0, 0.0, 0.0).tex(0.0, fr_height).color(255, 255, 255, 255).endVertex()
 
         tessellator.draw()
-        resultBuffer!!.unbindFramebufferTexture()
+        output.unbindFramebufferTexture()
 
         GlStateManager.disableBlend()
         GlStateManager.enableAlpha()

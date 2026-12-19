@@ -5,6 +5,8 @@ import net.ccbluex.liquidbounce.LiquidBounce
 import net.ccbluex.liquidbounce.event.*
 import net.ccbluex.liquidbounce.features.module.Module
 import net.ccbluex.liquidbounce.features.module.Category
+import net.ccbluex.liquidbounce.injection.access.StaticStorage
+import net.ccbluex.liquidbounce.ui.font.AWTFontRenderer
 import net.ccbluex.liquidbounce.ui.font.Fonts
 import net.ccbluex.liquidbounce.utils.RenderUtil
 import net.ccbluex.liquidbounce.utils.render.ColorUtils
@@ -21,11 +23,12 @@ import org.lwjgl.input.Keyboard
 import org.lwjgl.opengl.GL11
 import org.lwjgl.opengl.GL12
 import java.awt.Color
-import java.nio.IntBuffer
 
 
 object JelloTabGui : Module("JelloTabGui", Category.RENDER) {
-
+    private const val SAMPLE_LEFT = 10
+    private const val SAMPLE_RIGHT = 130
+    private val gradientRow = BufferUtils.createIntBuffer(SAMPLE_RIGHT - SAMPLE_LEFT + 1)
 
     init { array = false }
     val notselectrect = boolean("SelectNotDrawRect", false)
@@ -90,8 +93,12 @@ object JelloTabGui : Module("JelloTabGui", Category.RENDER) {
     var colorBottom = 0
     var colorBottomRight = 0
 
+    private val needsGradient get() = gradientBackground.get() || selectgradientBackground.get()
+
     @EventTarget
     fun onTick(event: TickEndEvent) {
+        if (!needsGradient) return
+
         lasttRed = tRed
         lasttGreen = tGreen
         lasttBlue = tBlue
@@ -127,85 +134,29 @@ object JelloTabGui : Module("JelloTabGui", Category.RENDER) {
 
     @EventTarget
     fun onUpdate(event: UpdateEvent) {
-        val sr = ScaledResolution(mc)
-        if(msTimer.hasTimePassed(50)) {
-            var p_148259_2_ = 0
-            var p_148259_3_ = 0
-            var pixelBuffer: IntBuffer? = null
-            var pixelValues: IntArray? = null
+        if (!needsGradient || !msTimer.hasTimePassed(50) || mc.gameSettings.guiScale != 2 ||
+            mc.currentScreen is GuiGameOver || !OpenGlHelper.isFramebufferEnabled()
+        ) return
 
+        // Keep the four sample positions from the original 180 x 280 capture.
+        val sr = StaticStorage.scaledResolution ?: ScaledResolution(mc)
+        val originY = 2 * sr.scaledHeight - 280
+        val topY = originY + 45 * sr.scaleFactor
+        val bottomY = topY + 77 * sr.scaleFactor
+        if (mc.displayWidth <= SAMPLE_RIGHT || topY < 0 || bottomY >= mc.displayHeight) return
 
-            if (OpenGlHelper.isFramebufferEnabled()) {
-                p_148259_2_ = 180
-                p_148259_3_ = 280
-            }
+        readGradientRow(topY)
+        colorTop = gradientRow[0]
+        colorTopRight = gradientRow[gradientRow.capacity() - 1]
+        readGradientRow(bottomY)
+        colorBottom = gradientRow[0]
+        colorBottomRight = gradientRow[gradientRow.capacity() - 1]
+        msTimer.reset()
+    }
 
-            var var6 = p_148259_2_ * p_148259_3_
-
-            if (pixelBuffer == null || pixelBuffer.capacity() < var6) {
-                pixelBuffer = BufferUtils.createIntBuffer(var6)
-                pixelValues = IntArray(var6)
-            }
-
-            GL11.glPixelStorei(GL11.GL_PACK_ALIGNMENT, 1)
-            GL11.glPixelStorei(GL11.GL_UNPACK_ALIGNMENT, 1)
-            pixelBuffer!!.clear()
-
-            GL11.glReadPixels(
-                0,
-                sr.scaledHeight - (p_148259_3_ - sr.scaledHeight) /*728*/,
-                p_148259_2_,
-                p_148259_3_,
-                GL12.GL_BGRA,
-                GL12.GL_UNSIGNED_INT_8_8_8_8_REV,
-                pixelBuffer
-            )
-
-            pixelBuffer[pixelValues]
-
-            if (mc.currentScreen !is GuiGameOver && mc.gameSettings.guiScale == 2) {
-                if (pixelValues!!.size > 1000) {
-                    colorTop = pixelValues[45 * sr.scaleFactor * p_148259_2_ + 10]
-                    colorTopRight = pixelValues[45 * sr.scaleFactor * p_148259_2_ + 130]
-                    colorBottom = pixelValues[(45 + 77) * sr.scaleFactor * p_148259_2_ + 10]
-                    colorBottomRight = pixelValues[(45 + 77) * sr.scaleFactor * p_148259_2_ + 130]
-                }
-            }
-
-            p_148259_2_ = 0
-            p_148259_3_ = 0
-            pixelBuffer = null
-            pixelValues = null
-
-            if (OpenGlHelper.isFramebufferEnabled()) {
-                p_148259_2_ = 280
-                p_148259_3_ = 150
-            }
-
-            var6 = p_148259_2_ * p_148259_3_
-
-            if (pixelBuffer == null || pixelBuffer.capacity() < var6) {
-                pixelBuffer = BufferUtils.createIntBuffer(var6)
-                pixelValues = IntArray(var6)
-            }
-
-            GL11.glPixelStorei(GL11.GL_PACK_ALIGNMENT, 1)
-            GL11.glPixelStorei(GL11.GL_UNPACK_ALIGNMENT, 1)
-            pixelBuffer!!.clear()
-
-            GL11.glReadPixels(
-                sr.scaledWidth - (p_148259_2_ - sr.scaledWidth),
-                sr.scaledHeight - (p_148259_3_ - sr.scaledHeight) /*728*/,
-                p_148259_2_,
-                p_148259_3_,
-                GL12.GL_BGRA,
-                GL12.GL_UNSIGNED_INT_8_8_8_8_REV,
-                pixelBuffer
-            )
-
-            pixelBuffer[pixelValues]
-            msTimer.reset()
-        }
+    private fun readGradientRow(y: Int) {
+        GL11.glReadPixels(SAMPLE_LEFT, y, gradientRow.capacity(), 1, GL12.GL_BGRA,
+            GL12.GL_UNSIGNED_INT_8_8_8_8_REV, gradientRow)
     }
 
     var tR = 0
@@ -260,21 +211,20 @@ object JelloTabGui : Module("JelloTabGui", Category.RENDER) {
 
             category.animation.x = slide(category.animation.x, if (selectedCategory == index) 14f else 0f)
 
-            val font = Fonts.fontJello
-            font.drawString(category.displayname, x + 5f + category.animation.x , y + 5f + categoryPositonY - categorysupery, -1)
+            drawLabel(category.displayname, x + 5f + category.animation.x, categoryPositonY - categorysupery, height)
             categoryPositonY += 15f
         }
 
         disablerScissorBox()
         disabler()
 
-        enabler()
         moduleAnimaiton.y = slide(moduleAnimaiton.y, selecteModuleindex * 15f)
 
         val modulesupery = if(moduleAnimaiton.y - 150f > 0) moduleAnimaiton.y - 150f else 0f
         val positiony = minOf(selecteModule.size * 15f, 165f)
 
         if(openModuleGui) {
+            enabler()
             val panelLeft = x + width1 + 10
             val panelRight = x + width1 + width1 + 15
 
@@ -304,19 +254,26 @@ object JelloTabGui : Module("JelloTabGui", Category.RENDER) {
                     Color(tR, tG, tB, 255).rgb,
                     Color(bR, bG, bB, 255).rgb)
             }
-        }
 
-        RenderUtils.makeScissorBox(x + width1 + 10, y, x + width1 + width1 + 15, y + positiony)
-        GL11.glEnable(GL11.GL_SCISSOR_TEST)
-        ModulePositonY = 0f
-        selecteModule.forEachIndexed {index , module ->
-            module.tab.x = slide(module.tab.x, if (selecteModuleindex == index) 14f else 0f)
-            val font = Fonts.fontJello
-            font.drawString(module.name, x + width1 + 15f + module.tab.x, y + 5f + ModulePositonY - modulesupery , -1)
-            ModulePositonY += 15f
+            RenderUtils.makeScissorBox(panelLeft, y, panelRight, y + positiony)
+            GL11.glEnable(GL11.GL_SCISSOR_TEST)
+            ModulePositonY = 0f
+            selecteModule.forEachIndexed { index, module ->
+                module.tab.x = slide(module.tab.x, if (selecteModuleindex == index) 14f else 0f)
+                drawLabel(module.name, x + width1 + 15f + module.tab.x, ModulePositonY - modulesupery, positiony)
+                ModulePositonY += 15f
+            }
+            GL11.glDisable(GL11.GL_SCISSOR_TEST)
+            disabler()
         }
-        GL11.glDisable(GL11.GL_SCISSOR_TEST)
-        disabler()
+    }
+
+    private fun drawLabel(label: String, left: Float, rowY: Float, panelHeight: Float) {
+        // Keep partially visible glyphs at both edges while scrolling.
+        if (rowY < -20f || rowY > panelHeight) return
+        AWTFontRenderer.assumeNonVolatile {
+            Fonts.fontJello.drawString(label, left, y + 5f + rowY, -1)
+        }
     }
 
     /**

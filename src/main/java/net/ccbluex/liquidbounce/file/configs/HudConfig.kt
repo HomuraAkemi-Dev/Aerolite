@@ -93,6 +93,11 @@ class HudConfig(file: File) : FileConfig(file) {
                     Side.Vertical.getByName(jsonObject["VerticalFacing"].asString) ?: Side.Vertical.UP
                 )
 
+                // Older scoreboards stored both the text and panel shadow under "Shadow".
+                if (type == "Scoreboard" && !jsonObject.has("Background-Shadow") && jsonObject.has("Shadow")) {
+                    jsonObject.add("Background-Shadow", jsonObject["Shadow"])
+                }
+
                 for (value in newElement.values) {
                     if (jsonObject.has(value.name))
                         value.fromJson(jsonObject[value.name])
