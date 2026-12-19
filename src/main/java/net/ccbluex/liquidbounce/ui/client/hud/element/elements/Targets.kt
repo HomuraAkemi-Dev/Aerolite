@@ -464,28 +464,28 @@ open class Targets : Element(-46.0, -40.0, 1F, Side(Side.Horizontal.MIDDLE, Side
         RenderUtils.drawRect(33F, 18F, hpPos, 25F, color)
         font.drawString("❤", 33, 30, Color.RED.rgb)
         font.drawString(decimalFormat.format(getHealth(target)), 43, 30, Color.WHITE.rgb)
+        if (!shadowValue.get()) return
+
+        val drawMask = {
+            GL11.glPushMatrix()
+            try {
+                GL11.glTranslated(renderX, renderY, 0.0)
+                if (fadeValue.get()) {
+                    GL11.glTranslatef(calcTranslateX, calcTranslateY, 0F)
+                    GL11.glScalef(1F - calcScaleX, 1F - calcScaleY, 1F - calcScaleX)
+                }
+                RenderUtils.drawRect(0F, 0F, 140F, 40F, Color(40, 40, 40).rgb)
+            } finally {
+                GL11.glPopMatrix()
+            }
+        }
         GL11.glPushMatrix()
-        ShadowUtils.shadow(shadowStrength.get(), {
-            GL11.glPushMatrix()
-            GL11.glTranslated(renderX, renderY, 0.0)
-            if (fadeValue.get()) {
-                GL11.glTranslatef(calcTranslateX, calcTranslateY, 0F)
-                GL11.glScalef(1F - calcScaleX, 1F - calcScaleY, 1F - calcScaleX)
-            }
-            RenderUtils.drawRect(0F, 0F, 140F, 40F, Color(40, 40, 40).rgb)
+        try {
+            GL11.glTranslated(-renderX, -renderY, 0.0)
+            ShadowUtils.shadow(shadowStrength.get(), drawMask, drawMask)
+        } finally {
             GL11.glPopMatrix()
-        }, {
-            GL11.glPushMatrix()
-            GL11.glTranslated(renderX, renderY, 0.0)
-            if (fadeValue.get()) {
-                GL11.glTranslatef(calcTranslateX, calcTranslateY, 0F)
-                GL11.glScalef(1F - calcScaleX, 1F - calcScaleY, 1F - calcScaleX)
-            }
-            RenderUtils.drawRect(0F, 0F, 140F, 40F, Color(40, 40, 40).rgb)
-            GL11.glPopMatrix()
-        })
-        GL11.glPopMatrix()
-        GL11.glTranslated(renderX, renderY, 0.0)
+        }
     }
 
     private fun drawNovo2(target: EntityLivingBase) {

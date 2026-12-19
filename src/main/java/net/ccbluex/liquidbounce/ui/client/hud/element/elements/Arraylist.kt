@@ -16,7 +16,6 @@ import net.ccbluex.liquidbounce.ui.client.hud.element.ElementInfo
 import net.ccbluex.liquidbounce.ui.client.hud.element.Side
 import net.ccbluex.liquidbounce.ui.client.hud.element.Side.Horizontal
 import net.ccbluex.liquidbounce.ui.client.hud.element.Side.Vertical
-import net.ccbluex.liquidbounce.ui.font.AWTFontRenderer
 import net.ccbluex.liquidbounce.ui.font.Fonts
 import net.ccbluex.liquidbounce.ui.i18n.LanguageManager
 import net.ccbluex.liquidbounce.utils.render.Animation
@@ -71,12 +70,6 @@ class Arraylist(
     private val backgroundColorAlphaValue = IntegerValue("Background-Alpha", 20, 0, 255)
     private val backgroundExpand = IntegerValue("Background-Expand", 2, 0, 10)
     private val shadowShaderValue = BoolValue("Shadow", false)
-
-    /**
-     * The shadow pass unbinds and rebinds the main framebuffer every frame and is suspected of
-     * causing the reported screen shake. Kept behind a hard switch until ShadowUtils is fixed.
-     */
-    private val shaderShadowEnabled = true
     private val shadowNoCutValue = BoolValue("Shadow-NoCut", false)
     private val shadowStrength = IntegerValue("Shadow-Strength", 1, 1, 30)
     private val shadowColorMode = ListValue("Shadow-Color", arrayOf("Background", "Text", "Custom"), "Background")
@@ -94,10 +87,18 @@ class Arraylist(
 
     private var x2 = 0
     private var y2 = 0F
-    private var mixer = 0
 
     private var modules = emptyList<Module>()
-    val counter = intArrayOf(0)
+
+    // Animation getters advance with time. Sample once for the shadow, cutout and foreground.
+    private class Row {
+        var x = 0F
+        var y = 0F
+        var moduleColor = 0
+        var mixerColor = 0
+    }
+
+    private val rows = ArrayList<Row>()
 
     private fun shouldExpect(module: Module): Boolean {
         return noRenderModules.get() && module.category == Category.RENDER
@@ -105,30 +106,78 @@ class Arraylist(
 
     private fun changeCase(inStr: String): String {
         val str = LanguageManager.replace(inStr)
-        return when (caseValue.get().lowercase()) {
-            "upper" -> str.uppercase()
-            "lower" -> str.lowercase()
+        return when (caseValue.get()) {
+            "Upper" -> str.uppercase()
+            "Lower" -> str.lowercase()
             else -> str
         }
     }
 
     private fun getModuleTag(module: Module): String {
-        module.tag ?: return ""
-        return when (tagsValue.get().lowercase()) {
-            "-" -> " - ${module.tag}"
-            "|" -> " | ${module.tag}"
-            "()" -> " (${module.tag})"
-            "[]" -> " [${module.tag}]"
-            "<>" -> " <${module.tag}>"
-            "space" -> " ${module.tag}"
-            ">" -> " > ${module.tag}"
-            "->" -> " -> ${module.tag}"
-            "=" -> " = ${module.tag}"
+        val style = tagsValue.get()
+        if (style == "None") return ""
+        val tag = module.tag ?: return ""
+        return when (style) {
+            "-" -> " - $tag"
+            "|" -> " | $tag"
+            "()" -> " ($tag)"
+            "[]" -> " [$tag]"
+            "<>" -> " <$tag>"
+            "Space" -> " $tag"
+            ">" -> " > $tag"
+            "->" -> " -> $tag"
+            "=" -> " = $tag"
             else -> ""
         }
     }
 
     private fun getModuleName(module: Module) = if (split.get()) { module.splicedName } else { module.localizedName }
+
+    private fun drawListShadow(textHeight: Float, rightRect: Boolean, customColor: Color, background: Color) {
+        val leftOffset = if (rightRect) 3F else 2F
+        val right = if (rightRect) -1F else 0F
+        val shadowMode = shadowColorMode.get()
+        val textMode = colorModeValue.get().lowercase()
+        val solidColor = if (shadowMode == "Background") background.rgb or (0xFF shl 24)
+            else Color(shadowColorRedValue.get(), shadowColorGreenValue.get(), shadowColorBlueValue.get()).rgb
+
+        fun drawRows(cut: Boolean) {
+            GL11.glPushMatrix()
+            try {
+                GL11.glTranslated(renderX, renderY, 0.0)
+                for (index in modules.indices) {
+                    val row = rows[index]
+                    val left = row.x - leftOffset
+                    if (cut) {
+                        RenderUtils.quickDrawRect(left, row.y, right, row.y + textHeight)
+                        continue
+                    }
+                    val color = if (shadowMode != "Text") solidColor else when (textMode) {
+                        "random" -> row.moduleColor
+                        "rainbow" -> ColorUtils.hslRainbow(index + 1, indexOffset = 100 * rainbowSpeed.get()).rgb
+                        "skyrainbow" -> ColorUtils.skyRainbow(index, saturationValue.get(), brightnessValue.get(), rainbowSpeed.get().toDouble()).rgb
+                        "slowly" -> ColorUtils.slowlyRainbow(System.nanoTime(), index * 30 * rainbowSpeed.get(), saturationValue.get(), brightnessValue.get()).rgb
+                        "anotherrainbow" -> ColorUtils.fade(customColor, 100, index + 1).rgb
+                        "mixer" -> row.mixerColor
+                        else -> customColor.rgb
+                    }
+                    RenderUtils.newDrawRect(left, row.y, right, row.y + textHeight, color)
+                }
+            } finally {
+                GL11.glPopMatrix()
+            }
+        }
+
+        GL11.glPushMatrix()
+        try {
+            GL11.glTranslated(-renderX, -renderY, 0.0)
+            ShadowUtils.shadow(shadowStrength.get().toFloat(), { drawRows(false) }, {
+                if (!shadowNoCutValue.get()) drawRows(true)
+            })
+        } finally {
+            GL11.glPopMatrix()
+        }
+    }
 
     override fun drawElement(partialTicks: Float): Border? {
         val fontRenderer = fontValue.get()
@@ -145,90 +194,72 @@ class Arraylist(
         }
 
         // Draw arraylist
-        val colorMode = colorModeValue.get()
-        val rectColorMode = rectColorModeValue.get()
-        val backgroundColorMode = backgroundColorModeValue.get()
+        val colorMode = colorModeValue.get().lowercase()
+        val rectColorMode = rectColorModeValue.get().lowercase()
+        val backgroundColorMode = backgroundColorModeValue.get().lowercase()
+        val tagColorMode = tagColorModeValue.get().lowercase()
         val customColor = Color(colorRedValue.get(), colorGreenValue.get(), colorBlueValue.get())
         val tagCustomColor = Color(tagColorRedValue.get(), tagColorGreenValue.get(), tagColorBlueValue.get())
         val rectCustomColor = Color(rectColorRedValue.get(), rectColorGreenValue.get(), rectColorBlueValue.get(), rectColorBlueAlpha.get())
         val space = spaceValue.get()
         val textHeight = textHeightValue.get()
         val textY = textYValue.get()
-        val rectMode = rectValue.get()
+        val rectMode = rectValue.get().lowercase()
         val backgroundCustomColor = Color(backgroundColorRedValue.get(), backgroundColorGreenValue.get(), backgroundColorBlueValue.get(), backgroundColorAlphaValue.get())
         val textShadow = shadow.get()
         val textSpacer = textHeight + space
         val saturation = saturationValue.get()
         val brightness = brightnessValue.get()
 
+        val useMixer = colorMode == "mixer" || backgroundColorMode == "mixer" || rectColorMode == "mixer"
+        val useRandom = colorMode == "random" || backgroundColorMode == "random" ||
+                rectColorMode == "random" || tagColorMode == "random"
+        val down = side.vertical == Vertical.DOWN
+        val leftAligned = side.horizontal == Horizontal.LEFT
+        val leftOffset = if (rectMode == "left") 5 else 2
+
+        fun drawTag(index: Int, tag: String, name: String, x: Float, y: Float) {
+            if (tag.isEmpty()) return
+            val color = when (tagColorMode) {
+                "rainbow" -> if (leftAligned) ColorUtils.hslRainbow(index + 1, indexOffset = 100 * rainbowSpeed.get()) else ColorUtils.rainbow()
+                "random" -> ColorUtils.reverseColor(Color(rows[index].moduleColor))
+                "skyrainbow" -> ColorUtils.reverseColor(ColorUtils.skyRainbow(index, saturation, brightness, rainbowSpeed.get().toDouble()))
+                "slowly" -> ColorUtils.reverseColor(ColorUtils.slowlyRainbow(System.nanoTime(), index * 30 * rainbowSpeed.get(), saturation, brightness))
+                "anotherrainbow" -> ColorUtils.fade(tagCustomColor, 100, index + 1)
+                else -> tagCustomColor
+            }
+            fontRenderer.drawString(tag, x + fontRenderer.getStringWidth(name), y, color.rgb, textShadow)
+        }
+
+        modules.forEachIndexed { index, module ->
+            if (index == rows.size) rows.add(Row())
+            val row = rows[index]
+            row.x = if (leftAligned) -(module.width - module.slide) + leftOffset else -module.slide - 2
+            row.y = module.yPos
+            val targetY = when {
+                slideInAnimation.get() && !module.state -> if (down) 0F else -textHeight
+                down -> -textSpacer * (index + 1)
+                else -> textSpacer * index
+            }
+            if (row.y != targetY) module.yPos = targetY
+            if (useRandom) row.moduleColor = Color.HSBtoRGB(module.hue, saturation, brightness)
+            if (useMixer) row.mixerColor = ColorMixer.getMixedColor(-index * mixerDistValue.get() * 10, mixerSecValue.get()).rgb
+        }
+
         when (side.horizontal) {
             Horizontal.RIGHT, Horizontal.MIDDLE -> {
+                val rightRect = rectMode == "right"
+                if (modules.isNotEmpty() && shadowShaderValue.get()) {
+                    drawListShadow(textHeight, rightRect, customColor, backgroundCustomColor)
+                }
                 modules.forEachIndexed { index, module ->
-                    val xPos = -module.slide - 2
-                    val realYPos = if (slideInAnimation.get() && !module.state) { if (side.vertical == Vertical.DOWN) { 0f } else { -textHeight } } else { (if (side.vertical == Vertical.DOWN) -textSpacer else textSpacer) *
-                            if (side.vertical == Vertical.DOWN) index + 1 else index }
-                    val yPos = module.yPos
-                    if (yPos != realYPos) {
-                        module.yPos = realYPos
-                    }
-                    val moduleColor = Color.getHSBColor(module.hue, saturation, brightness).rgb
-                    if (yPos != realYPos) { module.yPos = realYPos }
-                    var arrayY = yPos
-                    val mixerColor = ColorMixer.getMixedColor(-index * mixerDistValue.get() * 10, mixerSecValue.get()).rgb
-                    val mixerColor2 = ColorMixer.getMixedColor(-index * mixerDistValue.get() * 10, mixerSecValue.get())
-                    mixer = mixerColor
-                    val rectX = xPos - if (rectMode.equals("right", true)) 5 else 2
-                    if (shaderShadowEnabled && shadowShaderValue.get()) {
-                        GL11.glTranslated(-renderX, -renderY, 0.0)
-                        GL11.glPushMatrix()
-                        ShadowUtils.shadow(shadowStrength.get().toFloat(), {
-                            GL11.glPushMatrix()
-                            GL11.glTranslated(renderX, renderY, 0.0)
-                            modules.forEachIndexed { index, module ->
-                                //   val realYPos = if (slideInAnimation.get() && !module.state) { if (side.vertical == Vertical.DOWN) { 0f } else { -textHeight } } else { (if (side.vertical == Vertical.DOWN) -textSpacer else textSpacer) *
-                                //           if (side.vertical == Vertical.DOWN) index + 1 else index }
-                                //   val yPos = module.yPos
-                                //   if (yPos != realYPos) { module.yPos = realYPos }
-                                var arrayY = yPos.toDouble()
-                                //   val xPos = -module.slide - 2
-                                RenderUtils.newDrawRect(
-                                    xPos.toDouble() - if (rectValue.get().equals("right", true)) 3 else 2,
-                                    arrayY,
-                                    if (rectValue.get().equals("right")) -1.toDouble() else 0.toDouble(),
-                                    arrayY + textHeight, when (shadowColorMode.get()){
-                                        "Background" -> Color(backgroundColorRedValue.get(), backgroundColorGreenValue.get(), backgroundColorBlueValue.get()).rgb
-                                        "Text" -> {
-                                            when {
-                                                colorModeValue.equals("Random") -> Color.getHSBColor(module.hue, saturation, brightness).rgb
-                                                colorModeValue.equals("Rainbow") -> ColorUtils.hslRainbow(index + 1, indexOffset = 100 * rainbowSpeed.get()).rgb
-                                                colorModeValue.equals("SkyRainbow") -> ColorUtils.skyRainbow(index, saturationValue.get(), brightnessValue.get(), rainbowSpeed.get().toDouble()).rgb
-                                                //    colorModeValue.equals("Astolfo") -> RenderUtils.Astolfo(index * speed.get(), saturationValue.get(), brightnessValue.get())
-                                                colorModeValue.equals("Slowly") -> ColorUtils.slowlyRainbow(System.nanoTime(), index * 30 * rainbowSpeed.get(), saturationValue.get(), brightnessValue.get()).rgb
-                                                colorModeValue.equals("AnotherRainbow") -> ColorUtils.fade(customColor, 100, index + 1).rgb
-                                                colorModeValue.equals("Mixer") -> mixerColor
-                                                else -> customColor.rgb
-                                            }
-                                        }
-                                        else -> Color(shadowColorRedValue.get(), shadowColorGreenValue.get(), shadowColorBlueValue.get()).rgb
-                                    }
-                                )
-                            }
-                            GL11.glPopMatrix()
-                            counter[0] = 0
-                        }, {
-                            if (!shadowNoCutValue.get()) {
-                                GL11.glPushMatrix()
-                                GL11.glTranslated(renderX, renderY, 0.0)
-                                modules.forEachIndexed { index, module ->
-                                    RenderUtils.quickDrawRect(xPos - if (rectValue.get().equals("right", true)) 3 else 2,arrayY, if (rectValue.get().equals("right", true)) -1F else 0F,arrayY + textHeight)
-                                }
-                                GL11.glPopMatrix()
-                            }
-                        })
-                        GL11.glPopMatrix()
-                        GL11.glTranslated(renderX, renderY, 0.0)
-                    }
-                    blur(rectX - backgroundExpand.get(), yPos, if (rectMode.equals("right", true)) -3F else 0F, yPos + textHeight)
+                    val row = rows[index]
+                    val xPos = row.x
+                    val yPos = row.y
+                    val moduleColor = row.moduleColor
+                    val mixerColor = row.mixerColor
+                    val rectX = xPos - if (rightRect) 5 else 2
+                    blur(rectX - backgroundExpand.get(), yPos, if (rightRect) -3F else 0F, yPos + textHeight)
                     if(rectblur.equals(true)) {
                         RenderUtils.drawcircleshadow(rectX - backgroundExpand.get() - 35f, yPos-35f, module.width.toFloat() +70f, 70f)
                     }
@@ -236,8 +267,8 @@ class Arraylist(
                     val mName = changeCase(getModuleName(module))
                     val mTag = changeCase(getModuleTag(module))
 
-                    if (!rectMode.equals("none", true)) {
-                        val rectColor = when (rectColorMode.lowercase()) {
+                    if (rectMode != "none") {
+                        val rectColor = when (rectColorMode) {
                             "rainbow" -> ColorUtils.rainbow().rgb
                             "random" -> moduleColor
                             "skyrainbow" -> ColorUtils.skyRainbow(index, saturationValue.get(), brightnessValue.get(), rainbowSpeed.get().toDouble()).rgb
@@ -247,7 +278,7 @@ class Arraylist(
                             else -> rectCustomColor.rgb
                         }
 
-                        when (rectMode.lowercase()) {
+                        when (rectMode) {
                             "left" -> RenderUtils.drawRect(xPos - 5, yPos, xPos - 2, yPos + textHeight,
                                 rectColor)
                             "right" -> RenderUtils.drawRect(-3F, yPos, 0F,
@@ -285,9 +316,9 @@ class Arraylist(
                         RenderUtils.drawRect(
                             rectX - backgroundExpand.get(),
                             yPos,
-                            if (rectMode.equals("right", true)) -3F else 0F,
+                            if (rightRect) -3F else 0F,
                             yPos + textHeight,
-                            when (backgroundColorMode.lowercase()) {
+                            when (backgroundColorMode) {
                                 "rainbow" -> ColorUtils.rainbow().rgb
                                 "random" -> moduleColor
                                 "skyrainbow" -> ColorUtils.skyRainbow(index, saturationValue.get(), brightnessValue.get(), rainbowSpeed.get().toDouble()).rgb
@@ -301,8 +332,9 @@ class Arraylist(
                         RenderUtils.drawcircleshadow(rectX - backgroundExpand.get(), yPos-5f, module.width.toFloat() +5f, textHeight + 8f)
                     }
 
-                    fontRenderer.drawString(mName, xPos - if (rectMode.equals("right", true)) 3 else 0, yPos + textY,
-                        when (colorMode.lowercase()) {
+                    val nameX = xPos - if (rightRect) 3 else 0
+                    fontRenderer.drawString(mName, nameX, yPos + textY,
+                        when (colorMode) {
                             "rainbow" -> ColorUtils.rainbow().rgb
                             "random" -> moduleColor
                             "skyrainbow" -> ColorUtils.skyRainbow(index, saturationValue.get(), brightnessValue.get(), rainbowSpeed.get().toDouble()).rgb
@@ -312,39 +344,26 @@ class Arraylist(
                             else -> customColor.rgb
                         }, textShadow)
 
-                    fontRenderer.drawString(mTag, xPos - (if (rectMode.equals("right", true)) 3 else 0) + fontRenderer.getStringWidth(mName), yPos + textY,
-                        ColorUtils.reverseColor(when (tagColorModeValue.get().lowercase()) {
-                            "rainbow" -> ColorUtils.reverseColor(ColorUtils.rainbow())
-                            "random" -> Color(moduleColor)
-                            "skyrainbow" -> ColorUtils.skyRainbow(index, saturationValue.get(), brightnessValue.get(), rainbowSpeed.get().toDouble())
-                            "slowly" -> ColorUtils.slowlyRainbow(System.nanoTime(), index * 30 * rainbowSpeed.get(), saturationValue.get(), brightnessValue.get())
-                            "anotherrainbow" -> ColorUtils.reverseColor(ColorUtils.fade(tagCustomColor, 100, index + 1))
-                            else -> ColorUtils.reverseColor(tagCustomColor)
-                        }).rgb, textShadow)
-            }
+                    drawTag(index, mTag, mName, nameX, yPos + textY)
+                }
             }
 
             Horizontal.LEFT -> {
                 modules.forEachIndexed { index, module ->
-                    val xPos = -(module.width - module.slide) + if (rectMode.equals("left", true)) 5 else 2
-                    val realYPos = if (slideInAnimation.get() && !module.state) { if (side.vertical == Vertical.DOWN) { 0f } else { -textHeight } } else { (if (side.vertical == Vertical.DOWN) -textSpacer else textSpacer) *
-                            if (side.vertical == Vertical.DOWN) index + 1 else index }
-                    val yPos = module.yPos
-                    if (yPos != realYPos) {
-                        module.yPos = realYPos
-                    }
-                    val moduleColor = Color.getHSBColor(module.hue, saturation, brightness).rgb
-
-
-                    val mixerColor = ColorMixer.getMixedColor(-index * mixerDistValue.get() * 10, mixerSecValue.get()).rgb
-                    blur(0F, yPos, xPos + module.width + if (rectMode.equals("right", true)) 5 else 2 + backgroundExpand.get(), yPos + textHeight)
+                    val row = rows[index]
+                    val xPos = row.x
+                    val yPos = row.y
+                    val moduleColor = row.moduleColor
+                    val mixerColor = row.mixerColor
+                    val rightEdge = xPos + module.width + if (rectMode == "right") 5 else 2 + backgroundExpand.get()
+                    blur(0F, yPos, rightEdge, yPos + textHeight)
 
                     RenderUtils.drawRect(
                         0F,
                         yPos,
-                        xPos + module.width + if (rectMode.equals("right", true)) 5 else 2 + backgroundExpand.get(),
+                        rightEdge,
                         yPos + textHeight,
-                        when (backgroundColorMode.lowercase()) {
+                        when (backgroundColorMode) {
                             "rainbow" -> ColorUtils.hslRainbow(index + 1, indexOffset = 100 * rainbowSpeed.get()).rgb
                             "random" -> moduleColor
                             "skyrainbow" -> ColorUtils.skyRainbow(index, saturationValue.get(), brightnessValue.get(), rainbowSpeed.get().toDouble()).rgb
@@ -357,7 +376,7 @@ class Arraylist(
 
                     val mName = changeCase(getModuleName(module))
                     val mTag = changeCase(getModuleTag(module))
-                    fontRenderer.drawString(mName, xPos, yPos + textY, when (colorMode.lowercase()) {
+                    fontRenderer.drawString(mName, xPos, yPos + textY, when (colorMode) {
                         "rainbow" -> ColorUtils.hslRainbow(index + 1, indexOffset = 100 * rainbowSpeed.get()).rgb
                         "random" -> moduleColor
                         "skyrainbow" -> ColorUtils.skyRainbow(index, saturationValue.get(), brightnessValue.get(), rainbowSpeed.get().toDouble()).rgb
@@ -367,18 +386,10 @@ class Arraylist(
                         else -> customColor.rgb
                     }, textShadow)
 
-                    fontRenderer.drawString(mTag, xPos + fontRenderer.getStringWidth(mName), yPos + textY,
-                        ColorUtils.reverseColor(when (tagColorModeValue.get().lowercase()) {
-                            "rainbow" -> ColorUtils.reverseColor(ColorUtils.hslRainbow(index + 1, indexOffset = 100 * rainbowSpeed.get()))
-                            "random" -> Color(moduleColor)
-                            "skyrainbow" -> ColorUtils.skyRainbow(index, saturationValue.get(), brightnessValue.get(), rainbowSpeed.get().toDouble())
-                            "slowly" -> ColorUtils.slowlyRainbow(System.nanoTime(), index * 30 * rainbowSpeed.get(), saturationValue.get(), brightnessValue.get())
-                            "anotherrainbow" -> ColorUtils.reverseColor(ColorUtils.fade(tagCustomColor, 100, index + 1))
-                            else -> ColorUtils.reverseColor(tagCustomColor)
-                        }).rgb, textShadow)
+                    drawTag(index, mTag, mName, xPos, yPos + textY)
 
-                    if (!rectMode.equals("none", true)) {
-                        val rectColor = when (rectColorMode.lowercase()) {
+                    if (rectMode != "none") {
+                        val rectColor = when (rectColorMode) {
                             "rainbow" -> ColorUtils.hslRainbow(index + 1, indexOffset = 100 * rainbowSpeed.get()).rgb
                             "random" -> moduleColor
                             "skyrainbow" -> ColorUtils.skyRainbow(index, saturationValue.get(), brightnessValue.get(), rainbowSpeed.get().toDouble()).rgb
@@ -389,9 +400,9 @@ class Arraylist(
                         }
 
                         when {
-                            rectMode.equals("left", true) ->
+                            rectMode == "left" ->
                                 RenderUtils.drawRect(0F, yPos - 1, 3F, yPos + textHeight, rectColor)
-                            rectMode.equals("right", true) ->
+                            rectMode == "right" ->
                                 RenderUtils.drawRect(xPos + module.width + 2, yPos, xPos + module.width + 2 + 3, yPos + textHeight, rectColor)
                         }
                     }

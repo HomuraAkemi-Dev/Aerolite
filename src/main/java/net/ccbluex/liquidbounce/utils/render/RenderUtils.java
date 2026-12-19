@@ -2162,7 +2162,9 @@ public final class RenderUtils extends MinecraftInstance {
     }
 
     public static Framebuffer createFrameBuffer(Framebuffer framebuffer) {
-        if (framebuffer == null || framebuffer.framebufferWidth != mc.displayWidth || framebuffer.framebufferHeight != mc.displayHeight) {
+        // A buffer created while FBOs were disabled has dimensions but no GL objects.
+        if (framebuffer == null || framebuffer.framebufferWidth != mc.displayWidth || framebuffer.framebufferHeight != mc.displayHeight
+                || (framebuffer.framebufferObject < 0 && OpenGlHelper.isFramebufferEnabled())) {
             if (framebuffer != null) {
                 framebuffer.deleteFramebuffer();
             }
